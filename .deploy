@@ -9,9 +9,9 @@ create-dmg \
   "SermonOutlineCleaner-Installer.dmg" \
   "SermonOutlineCleaner.app"
 
-xcrun notarytool store-credentials "notary-profile" \
-  --apple-id "dsoundmn@gmail.com" \
-  --team-id "9ZXF22A8H2"
+#xcrun notarytool store-credentials "notary-profile" \
+#  --apple-id "dsoundmn@gmail.com" \
+#  --team-id "9ZXF22A8H2"
 
 xcrun notarytool submit "SermonOutlineCleaner-Installer.dmg" \
   --keychain-profile "notary-profile" \

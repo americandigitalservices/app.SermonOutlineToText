@@ -83,7 +83,7 @@ struct ContentView: View {
                             .fill(viewModel.isTargeted ? Color.accentColor.opacity(0.1) : Color.secondary.opacity(0.05))
                     )
 
-                HStack(spacing: 16) {
+                HStack(spacing: 12) {
                     Image(systemName: "doc.badge.gearshape")
                         .font(.system(size: 28))
                         .foregroundStyle(.secondary)
@@ -104,6 +104,12 @@ struct ContentView: View {
                         Button("Re-Wrap (\(maxLineChars) ch)", action: reprocessIfLoaded)
                             .controlSize(.large)
                     }
+
+                    Button(action: importFromAppleMail) {
+                        Label("From Apple Mail", systemImage: "envelope.open")
+                    }
+                    .controlSize(.large)
+                    .help("Import the currently selected email or its attachments directly from Apple Mail")
 
                     Button("Select Outline…", action: openFilePicker)
                         .buttonStyle(.borderedProminent)
@@ -174,6 +180,9 @@ struct ContentView: View {
                 },
                 onError: { errMsg in
                     viewModel.statusMessage = errMsg
+                },
+                onAutomationPermissionDenied: {
+                    viewModel.showAutomationBlockedAlert = true
                 }
             )
         )
@@ -199,9 +208,9 @@ struct ContentView: View {
         .alert("Permissions Reset", isPresented: $viewModel.showPermissionsResetAlert) {
             Button("OK", role: .cancel) {}
         } message: {
-            Text("Automation permissions for SermonOutlineCleaner have been reset.\n\nNext time you click \"Import to ProPresenter\", macOS will ask for permission again.")
+            Text("Automation permissions for SermonOutlineCleaner have been reset.\n\nNext time you import from Apple Mail or ProPresenter, macOS will ask for permission again.")
         }
-        .alert("ProPresenter Automation Blocked", isPresented: $viewModel.showAutomationBlockedAlert) {
+        .alert("Automation Permission Blocked", isPresented: $viewModel.showAutomationBlockedAlert) {
             Button("Reset Permissions") {
                 viewModel.resetAppleEventsPermission(showConfirmationAlert: false)
             }
@@ -212,7 +221,7 @@ struct ContentView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("SermonOutlineCleaner needs permission to launch ProPresenter and trigger the file import menu.\n\nClick \"Reset Permissions\" below, then click \"Import to ProPresenter\" again and select \"Allow\" when macOS prompts you.")
+            Text("SermonOutlineCleaner needs Automation permission in System Settings > Privacy & Security > Automation to communicate with Apple Mail or ProPresenter.\n\nClick \"Reset Permissions\" below, then try again and select \"Allow\" when macOS prompts you.")
         }
         .onOpenURL { url in
             handleIncomingFile(url)
@@ -260,6 +269,21 @@ struct ContentView: View {
 
         if panel.runModal() == .OK, let url = panel.url {
             handleIncomingFile(url)
+        }
+    }
+
+    private func importFromAppleMail() {
+        commitActiveTextFields()
+        switch MailAwareDropView.fetchSelectedMailMessage() {
+        case .success(let emlURL):
+            handleIncomingFile(emlURL)
+        case .noMessageSelected:
+            viewModel.statusMessage = "⚠️ Please select an email in Apple Mail first, then click From Apple Mail."
+        case .automationPermissionDenied:
+            viewModel.statusMessage = "⚠️ Apple Mail automation permission denied (-1743)."
+            viewModel.showAutomationBlockedAlert = true
+        case .error(let msg):
+            viewModel.statusMessage = msg
         }
     }
 

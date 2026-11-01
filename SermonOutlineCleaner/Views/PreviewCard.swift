@@ -55,11 +55,14 @@ struct ReadOnlyMonospacedTextView: NSViewRepresentable {
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .textBackgroundColor
         scrollView.borderType = .noBorder
+        scrollView.unregisterDraggedTypes()
 
         if let textView = scrollView.documentView as? NSTextView {
             textView.isEditable = false
             textView.isSelectable = true
             textView.isRichText = false
+            textView.importsGraphics = false
+            textView.unregisterDraggedTypes()
             textView.drawsBackground = true
             textView.backgroundColor = .textBackgroundColor
             textView.font = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)

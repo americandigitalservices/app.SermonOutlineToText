@@ -60,7 +60,7 @@ final class SermonWorkspaceViewModel {
     func resetAppleEventsPermission(showConfirmationAlert: Bool = false) {
         do {
             try ProPresenterAutomator.resetAppleEventsPermission()
-            statusMessage = "✓ Permissions reset. Click 'Import to ProPresenter' to be prompted again."
+            statusMessage = "✓ Permissions reset. Click 'From Apple Mail' or 'Import to ProPresenter' to be prompted again."
             if showConfirmationAlert {
                 showPermissionsResetAlert = true
             }
@@ -70,10 +70,14 @@ final class SermonWorkspaceViewModel {
     }
 
     static func pruneStaleDropCacheDirectories() {
-        let cachesBase = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        let baseDropDir = cachesBase.appending(path: "SermonCleanerDrops", directoryHint: .isDirectory)
-        try? FileManager.default.removeItem(at: baseDropDir)
+        let tempDropDir = FileManager.default.temporaryDirectory
+            .appending(path: "SermonCleanerDrops", directoryHint: .isDirectory)
+        try? FileManager.default.removeItem(at: tempDropDir)
+
+        if let cachesBase = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first {
+            let legacyCacheDropDir = cachesBase.appending(path: "SermonCleanerDrops", directoryHint: .isDirectory)
+            try? FileManager.default.removeItem(at: legacyCacheDropDir)
+        }
     }
 
     @concurrent

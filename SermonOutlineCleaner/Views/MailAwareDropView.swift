@@ -10,12 +10,72 @@ import AppKit
 //  Licensed under the GNU General Public License v3.0 (GPL-3.0)
 //
 
-// MARK: - AppKit NSFilePromiseReceiver Overlay for Direct Apple Mail Drag & Drop
+// MARK: - AppKit NSFilePromiseReceiver Overlay & Direct Apple Mail Import
+
+enum MailFetchOutcome: Sendable {
+    case success(URL)
+    case noMessageSelected
+    case automationPermissionDenied
+    case error(String)
+}
 
 struct MailAwareDropView: NSViewRepresentable {
     @Binding var isTargeted: Bool
     var onFileDropped: (URL) -> Void
     var onError: (String) -> Void
+    var onAutomationPermissionDenied: (() -> Void)? = nil
+
+    /// Creates a unique per-drop directory inside the system temporary folder (`/var/folders/.../T/SermonCleanerDrops/<UUID>`).
+    /// Using `temporaryDirectory` instead of `~/Library/Caches` ensures sandboxed Apple Mail on older macOS versions
+    /// can fulfill `NSFilePromiseReceiver` file promises without sandbox write denials.
+    static func makeUniqueDropDirectory() -> URL {
+        let baseDropDir = FileManager.default.temporaryDirectory
+            .appending(path: "SermonCleanerDrops", directoryHint: .isDirectory)
+        let uniqueDropDir = baseDropDir.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: uniqueDropDir, withIntermediateDirectories: true)
+        return uniqueDropDir
+    }
+
+    /// Queries Apple Mail on the main thread for the raw RFC-822 `.eml` source of the currently selected message.
+    /// Used both as a one-click "From Apple Mail" action and as an automatic fallback when `NSFilePromiseReceiver` times out.
+    @MainActor
+    static func fetchSelectedMailMessage(into directory: URL? = nil) -> MailFetchOutcome {
+        let targetDir = directory ?? makeUniqueDropDirectory()
+        let scriptSource = """
+        tell application "Mail"
+            set sel to selection
+            if (count of sel) is 0 then return ""
+            set msg to item 1 of sel
+            return source of msg
+        end tell
+        """
+        var errorDict: NSDictionary?
+        guard let script = NSAppleScript(source: scriptSource) else {
+            return .error("⚠️ Could not initialize AppleScript for Apple Mail.")
+        }
+        let result = script.executeAndReturnError(&errorDict)
+        if let err = errorDict {
+            let code = err[NSAppleScript.errorNumber] as? Int ?? 0
+            if code == -1743 {
+                return .automationPermissionDenied
+            }
+            let msg = err[NSAppleScript.errorMessage] as? String ?? "Unknown AppleScript error"
+            return .error("⚠️ Apple Mail error (\(code)): \(msg)")
+        }
+
+        guard let rawSource = result.stringValue,
+              !rawSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return .noMessageSelected
+        }
+
+        let destURL = targetDir.appending(path: "DroppedEmail.eml")
+        do {
+            try rawSource.write(to: destURL, atomically: true, encoding: .utf8)
+            return .success(destURL)
+        } catch {
+            return .error("⚠️ Could not save email from Apple Mail: \(error.localizedDescription)")
+        }
+    }
 
     func makeNSView(context: Context) -> DropReceivingNSView {
         let view = DropReceivingNSView()
@@ -34,15 +94,23 @@ struct MailAwareDropView: NSViewRepresentable {
                 self.onError(msg)
             }
         }
+        view.onAutomationDenied = {
+            Task { @MainActor in
+                self.onAutomationPermissionDenied?()
+            }
+        }
         return view
     }
 
-    func updateNSView(_ nsView: DropReceivingNSView, context: Context) {}
+    func updateNSView(_ nsView: DropReceivingNSView, context: Context) {
+        nsView.ensureTopmostInSuperview()
+    }
 
     final class DropReceivingNSView: NSView {
         var onTargetChanged: ((Bool) -> Void)?
         var onFileReceived: ((URL) -> Void)?
         var onError: ((String) -> Void)?
+        var onAutomationDenied: (() -> Void)?
 
         private lazy var promiseQueue: OperationQueue = {
             let q = OperationQueue()
@@ -59,6 +127,23 @@ struct MailAwareDropView: NSViewRepresentable {
         required init?(coder: NSCoder) {
             super.init(coder: coder)
             setupRegisteredTypes()
+        }
+
+        override func viewDidMoveToSuperview() {
+            super.viewDidMoveToSuperview()
+            ensureTopmostInSuperview()
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            ensureTopmostInSuperview()
+        }
+
+        /// Ensures this overlay view stays ordered above sibling `NSHostingView` subviews on older macOS
+        /// so AppKit routes drag events here first.
+        func ensureTopmostInSuperview() {
+            guard let superview, superview.subviews.last !== self else { return }
+            superview.addSubview(self, positioned: .above, relativeTo: nil)
         }
 
         private func setupRegisteredTypes() {
@@ -102,12 +187,8 @@ struct MailAwareDropView: NSViewRepresentable {
                 return true
             }
 
-            // Create a fresh per-drop folder inside ~/Library/Caches only when handling promised/raw Mail drops
-            let cachesBase = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-                ?? FileManager.default.temporaryDirectory
-            let baseDropDir = cachesBase.appending(path: "SermonCleanerDrops", directoryHint: .isDirectory)
-            let uniqueDropDir = baseDropDir.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-            try? FileManager.default.createDirectory(at: uniqueDropDir, withIntermediateDirectories: true)
+            // Create a fresh per-drop folder inside the system temporary directory for promised/raw Mail drops
+            let uniqueDropDir = MailAwareDropView.makeUniqueDropDirectory()
 
             // Snapshot any raw email data on the pasteboard BEFORE returning from performDragOperation
             let rawMailTypes = [
@@ -116,7 +197,7 @@ struct MailAwareDropView: NSViewRepresentable {
             ]
             let snapshottedMailData: Data? = rawMailTypes.compactMap { pboard.data(forType: $0) }.first { !$0.isEmpty }
 
-            // 2. Handle Apple Mail File Promises (Emails & Attachments dragged directly from Mail.app)
+            // 2. Handle Apple Mail File Promises (Emails & Attachments dragged from Mail.app)
             if let receivers = pboard.readObjects(forClasses: [NSFilePromiseReceiver.self], options: nil) as? [NSFilePromiseReceiver],
                let firstReceiver = receivers.first {
                 firstReceiver.receivePromisedFiles(
@@ -126,20 +207,14 @@ struct MailAwareDropView: NSViewRepresentable {
                 ) { [weak self] fileURL, error in
                     guard let self else { return }
                     if let error {
-                        // Fallback A: Use snapshotted raw RFC-822 data if present
-                        if let data = snapshottedMailData {
-                            let destURL = uniqueDropDir.appending(path: "DroppedEmail.eml")
-                            if (try? data.write(to: destURL, options: .atomic)) != nil {
-                                self.onFileReceived?(destURL)
-                                return
-                            }
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.handlePromisedFileFailure(
+                                error: error,
+                                snapshottedMailData: snapshottedMailData,
+                                uniqueDropDir: uniqueDropDir
+                            )
                         }
-                        // Fallback B: Fetch raw RFC-822 source of the selected email directly from Apple Mail
-                        if let fallbackURL = self.fetchSelectedMailMessageViaAppleScript(into: uniqueDropDir) {
-                            self.onFileReceived?(fallbackURL)
-                            return
-                        }
-                        self.onError?("⚠️ Mail drop error: \(error.localizedDescription)")
                     } else {
                         self.onFileReceived?(fileURL)
                     }
@@ -160,40 +235,45 @@ struct MailAwareDropView: NSViewRepresentable {
                 }
             }
 
-            // 4. Final Fallback: If Mail only placed a message:// URL or transfer token on the pasteboard
-            if let fallbackURL = fetchSelectedMailMessageViaAppleScript(into: uniqueDropDir) {
+            // 4. Final Fallback: Query Apple Mail directly on the main thread
+            switch MailAwareDropView.fetchSelectedMailMessage(into: uniqueDropDir) {
+            case .success(let fallbackURL):
                 onFileReceived?(fallbackURL)
                 return true
+            case .automationPermissionDenied:
+                onAutomationDenied?()
+                onError?("⚠️ Apple Mail automation permission denied (-1743).")
+                return false
+            case .noMessageSelected, .error:
+                return false
             }
-
-            return false
         }
 
-        /// Queries Apple Mail for the raw RFC-822 `.eml` source of the currently selected message
-        /// if macOS 26's NSFilePromiseReceiver times out (-1001) on an IMAP/Exchange message.
-        private func fetchSelectedMailMessageViaAppleScript(into directory: URL) -> URL? {
-            let scriptSource = """
-            tell application "Mail"
-                set sel to selection
-                if (count of sel) is 0 then return ""
-                set msg to item 1 of sel
-                return source of msg
-            end tell
-            """
-            var errorDict: NSDictionary?
-            guard let script = NSAppleScript(source: scriptSource) else { return nil }
-            let result = script.executeAndReturnError(&errorDict)
-            guard errorDict == nil,
-                  let rawSource = result.stringValue,
-                  !rawSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
+        @MainActor
+        private func handlePromisedFileFailure(
+            error: Error,
+            snapshottedMailData: Data?,
+            uniqueDropDir: URL
+        ) {
+            // Fallback A: Use snapshotted raw RFC-822 data if present
+            if let data = snapshottedMailData {
+                let destURL = uniqueDropDir.appending(path: "DroppedEmail.eml")
+                if (try? data.write(to: destURL, options: .atomic)) != nil {
+                    onFileReceived?(destURL)
+                    return
+                }
             }
-            let destURL = directory.appending(path: "DroppedEmail.eml")
-            do {
-                try rawSource.write(to: destURL, atomically: true, encoding: .utf8)
-                return destURL
-            } catch {
-                return nil
+            // Fallback B: Fetch raw RFC-822 source of the selected email directly from Apple Mail on the main thread
+            switch MailAwareDropView.fetchSelectedMailMessage(into: uniqueDropDir) {
+            case .success(let fallbackURL):
+                onFileReceived?(fallbackURL)
+            case .automationPermissionDenied:
+                onAutomationDenied?()
+                onError?("⚠️ Apple Mail automation permission denied (-1743).")
+            case .noMessageSelected:
+                onError?("⚠️ Mail drop error: \(error.localizedDescription)")
+            case .error(let msg):
+                onError?(msg)
             }
         }
 
