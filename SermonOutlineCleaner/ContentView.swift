@@ -43,7 +43,7 @@ struct ContentView: View {
                         HStack(spacing: 12) {
                             TextField("Leave blank to prompt on file load…", text: $viewModel.speakerName)
                                 .textFieldStyle(.roundedBorder)
-                                .onSubmit(applySpeakerChangeIfLoaded)
+                                .onSubmit(applyMetadataChangesIfLoaded)
 
                             Divider().frame(height: 18)
 
@@ -62,7 +62,18 @@ struct ContentView: View {
                                     reprocessIfLoaded()
                                 }
                         }
-                        Button("Update Speaker", action: applySpeakerChangeIfLoaded)
+                        Button("Update Speaker", action: applyMetadataChangesIfLoaded)
+                            .frame(width: 110)
+                            .disabled(viewModel.currentFileURL == nil)
+                    }
+                    GridRow {
+                        Text("Sermon Title:")
+                            .fontWeight(.semibold)
+                            .frame(width: 105, alignment: .leading)
+                        TextField("Confirm on file load or edit here…", text: $viewModel.sermonTitle)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(applyMetadataChangesIfLoaded)
+                        Button("Update Title", action: applyMetadataChangesIfLoaded)
                             .frame(width: 110)
                             .disabled(viewModel.currentFileURL == nil)
                     }
@@ -189,18 +200,26 @@ struct ContentView: View {
         .sheet(item: $viewModel.pendingLoad) { item in
             SpeakerPromptSheet(
                 defaultSpeaker: item.suggestedSpeaker,
-                onConfirm: { enteredSpeaker in
+                defaultTitle: item.suggestedTitle,
+                titleSource: item.titleSource,
+                onConfirm: { enteredSpeaker, enteredTitle, stripFirstLine in
+                    let titleOverride = enteredTitle.isEmpty ? nil : enteredTitle
                     viewModel.speakerName = enteredSpeaker
+                    viewModel.sermonTitle = enteredTitle
+                    viewModel.currentTitleOverride = titleOverride
+                    viewModel.currentStripFirstLineTitle = stripFirstLine
                     viewModel.lastSavedSermonTextURL = nil
                     viewModel.pendingLoad = nil
                     runSermonProcessor(
                         url: item.targetURL,
                         speaker: enteredSpeaker,
-                        fallbackTitle: item.fallbackTitle
+                        fallbackTitle: item.fallbackTitle,
+                        titleOverride: titleOverride,
+                        stripFirstLineTitle: stripFirstLine
                     )
                 },
                 onCancel: {
-                    viewModel.statusMessage = "Cancelled speaker name prompt."
+                    viewModel.statusMessage = "Cancelled sermon details prompt."
                     viewModel.pendingLoad = nil
                 }
             )
@@ -321,10 +340,15 @@ struct ContentView: View {
             suggestedSpeaker = docAuthor
         }
 
-        // Always present the Speaker Name prompt sheet on every file drop or selection
+        // Detect suggested sermon title (from body header/first line, email subject, or filename)
+        let detectedTitle = SermonCleanerEngine.detectSuggestedTitle(from: targetURL, fallbackTitle: fallbackTitle)
+
+        // Always present the Sermon Details prompt sheet on every file drop or selection
         viewModel.pendingLoad = PendingOutlineLoad(
             targetURL: targetURL,
             suggestedSpeaker: suggestedSpeaker,
+            suggestedTitle: detectedTitle.title,
+            titleSource: detectedTitle.source,
             fallbackTitle: fallbackTitle
         )
     }
@@ -365,7 +389,7 @@ struct ContentView: View {
         }
     }
 
-    private func applySpeakerChangeIfLoaded() {
+    private func applyMetadataChangesIfLoaded() {
         commitActiveTextFields()
         guard viewModel.currentFileURL != nil else { return }
         reprocessIfLoaded()
@@ -378,12 +402,29 @@ struct ContentView: View {
         let resolvedSpeaker = activeSpeaker.isEmpty
             ? (viewModel.previewSpeaker.isEmpty ? SermonCleanerEngine.defaultSpeaker : viewModel.previewSpeaker)
             : activeSpeaker
-        runSermonProcessor(url: url, speaker: resolvedSpeaker, fallbackTitle: viewModel.currentFallbackTitle)
+        let activeTitle = viewModel.sermonTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitleOverride = activeTitle.isEmpty ? nil : activeTitle
+        viewModel.currentTitleOverride = resolvedTitleOverride
+        runSermonProcessor(
+            url: url,
+            speaker: resolvedSpeaker,
+            fallbackTitle: viewModel.currentFallbackTitle,
+            titleOverride: resolvedTitleOverride,
+            stripFirstLineTitle: viewModel.currentStripFirstLineTitle
+        )
     }
 
-    private func runSermonProcessor(url: URL, speaker: String, fallbackTitle: String?) {
+    private func runSermonProcessor(
+        url: URL,
+        speaker: String,
+        fallbackTitle: String?,
+        titleOverride: String? = nil,
+        stripFirstLineTitle: Bool? = nil
+    ) {
         viewModel.currentFileURL = url
         viewModel.currentFallbackTitle = fallbackTitle
+        viewModel.currentTitleOverride = titleOverride
+        viewModel.currentStripFirstLineTitle = stripFirstLineTitle
         let limit = maxLineChars
 
         Task {
@@ -392,9 +433,12 @@ struct ContentView: View {
                     url: url,
                     speaker: speaker,
                     maxLineChars: limit,
-                    fallbackTitle: fallbackTitle
+                    fallbackTitle: fallbackTitle,
+                    titleOverride: titleOverride,
+                    stripFirstLineTitle: stripFirstLineTitle
                 )
 
+                viewModel.sermonTitle = result.title
                 viewModel.previewSpeaker = result.speaker
                 viewModel.previewTitle = result.title
                 viewModel.previewText = result.lines.joined(separator: "\n")

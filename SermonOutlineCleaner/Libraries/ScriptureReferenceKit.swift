@@ -113,7 +113,19 @@ nonisolated enum ScriptureReferenceKit {
         "the message": "MSG",
         "msg": "MSG",
         "new revised standard version": "NRSV",
-        "nrsv": "NRSV"
+        "nrsv": "NRSV",
+        "the living bible": "TLB",
+        "living bible": "TLB",
+        "tlb": "TLB",
+        "the passion translation": "TPT",
+        "passion translation": "TPT",
+        "tpt": "TPT",
+        "holman christian standard bible": "HCSB",
+        "hcsb": "HCSB",
+        "revised standard version": "RSV",
+        "rsv": "RSV",
+        "american standard version": "ASV",
+        "asv": "ASV"
     ]
 
     static let booksRegex: String = {
@@ -130,15 +142,15 @@ nonisolated enum ScriptureReferenceKit {
         return "(?:" + patterns.joined(separator: "|") + ")(?:\\s+\\d{4})?"
     }()
 
-    static let chapterVersePattern = "\\d+\\s*:\\s*\\d+(?:\\s*[-,]\\s*\\d+)*"
+    static let chapterVersePattern = "\\d+\\s*(?::|;(?!\\s*\\d+\\s*:))\\s*\\d+(?:\\s*[-,]\\s*\\d+)*"
 
     static let refCorePattern: String = {
-        return "(\(booksRegex))\\.?\\s*(\(chapterVersePattern))(?:\\s*\\(?(\(translationsRegex))\\)?)?"
+        return "(\(booksRegex))\\.?\\s*(\(chapterVersePattern))(?:(?:\\s*-\\s*|\\s+|\\s*(?=\\())\\(?(\(translationsRegex))\\)?)?"
     }()
 
     /// Matches standalone reference lines even if followed by "says:", "says,", "reads:", or ":"
     static let standaloneRefPattern: String = {
-        return "^\\(?(\(booksRegex))\\.?\\s*(\(chapterVersePattern)|\\d+(?:\\s*-\\s*\\d+)?)\\s*\\(?(\(translationsRegex))?\\)?\\)?(?:\\s*(?:says|reads))?\\s*[:;,\\-]?\\s*$"
+        return "^\\(?(\(booksRegex))\\.?\\s*(\(chapterVersePattern)|\\d+(?:\\s*-\\s*\\d+)?)\\)?(?:(?:\\s*-\\s*|\\s+|\\s*(?=\\())\\(?(\(translationsRegex))\\)?)?\\)?(?:\\s*(?:says|reads))?\\s*[:;,\\-]?\\s*$"
     }()
 
     // MARK: - Canonicalization & Formatting
@@ -165,7 +177,7 @@ nonisolated enum ScriptureReferenceKit {
 
     static func normalizeBookAndNumbers(_ bookRaw: String, _ numbersRaw: String) -> String {
         let canonicalBook = getCanonicalBook(bookRaw)
-        var cleanNums = RegexCache.replace(numbersRaw.trimmingCharacters(in: .whitespaces), pattern: "\\s*:\\s*", template: ":")
+        var cleanNums = RegexCache.replace(numbersRaw.trimmingCharacters(in: .whitespaces), pattern: "\\s*[:;]\\s*", template: ":")
         cleanNums = RegexCache.replace(cleanNums, pattern: "\\s*-\\s*", template: "-")
         cleanNums = RegexCache.replace(cleanNums, pattern: "\\s*,\\s*", template: ",")
         return "\(canonicalBook) \(cleanNums)"

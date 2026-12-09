@@ -8,6 +8,23 @@ import Foundation
 //  Licensed under the GNU General Public License v3.0 (GPL-3.0)
 //
 
+nonisolated enum SermonTitleSource: String, Sendable, Equatable {
+    case explicitHeader
+    case firstDocumentLine
+    case emailSubject
+    case filename
+    case none
+}
+
+nonisolated struct DetectedSermonTitle: Sendable, Equatable {
+    let title: String
+    let source: SermonTitleSource
+
+    var isFromDocumentBody: Bool {
+        source == .explicitHeader || source == .firstDocumentLine
+    }
+}
+
 nonisolated struct SermonProcessingResult: Sendable, Equatable {
     var speaker: String
     var title: String
@@ -25,11 +42,73 @@ nonisolated final class SermonCleanerEngine: Sendable {
 
     // MARK: - Main Sermon Line Processor
 
+    static func detectSuggestedTitle(from url: URL, fallbackTitle: String? = nil) -> DetectedSermonTitle {
+        let rawLines = (try? DocumentExtractor.extractLines(from: url)) ?? []
+        var emailSubjectFallback = fallbackTitle ?? ""
+
+        var idx = 0
+        while idx < rawLines.count {
+            let line = TypographyAndWrapping.cleanBasicTypography(rawLines[idx])
+            idx += 1
+            if line.isEmpty || line == slideBreakMarker { continue }
+            if EmailMimeParser.cleanEmailSender(line) != nil { continue }
+
+            if let subjMatch = RegexCache.firstMatch(line, pattern: "^Subject\\s*:\\s*(.+)$") {
+                let cleanedSubj = EmailMimeParser.cleanEmailSubject(subjMatch[1])
+                if !cleanedSubj.isEmpty {
+                    emailSubjectFallback = TypographyAndWrapping.smartTitleCase(cleanedSubj)
+                }
+                continue
+            }
+
+            if RegexCache.firstMatch(line, pattern: "^(?:Date|Sent|To|Cc)\\s*:\\s*") != nil { continue }
+
+            if ["SERMON:", "TITLE:"].contains(line.uppercased()), idx < rawLines.count {
+                let title = TypographyAndWrapping.smartTitleCase(
+                    TypographyAndWrapping.cleanBasicTypography(rawLines[idx])
+                )
+                if !title.isEmpty {
+                    return DetectedSermonTitle(title: title, source: .explicitHeader)
+                }
+                break
+            } else if RegexCache.firstMatch(line, pattern: "^(?:SERMON|TITLE)\\s*:") != nil {
+                let rawTitle = line.components(separatedBy: ":").dropFirst().joined(separator: ":").trimmingCharacters(in: .whitespaces)
+                let title = TypographyAndWrapping.smartTitleCase(rawTitle)
+                if !title.isEmpty {
+                    return DetectedSermonTitle(title: title, source: .explicitHeader)
+                }
+                break
+            }
+
+            if isFirstLineTitleCandidate(line) {
+                let title = TypographyAndWrapping.smartTitleCase(line)
+                if !title.isEmpty {
+                    return DetectedSermonTitle(title: title, source: .firstDocumentLine)
+                }
+            }
+            break
+        }
+
+        let trimmedSubject = emailSubjectFallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedSubject.isEmpty {
+            return DetectedSermonTitle(title: trimmedSubject, source: .emailSubject)
+        }
+
+        let filenameTitle = DocumentExtractor.extractTitleFromFilename(url)
+        if !filenameTitle.isEmpty {
+            return DetectedSermonTitle(title: filenameTitle, source: .filename)
+        }
+
+        return DetectedSermonTitle(title: "", source: .none)
+    }
+
     static func processSermonFile(
         url: URL,
         speaker: String,
         maxLineChars: Int = defaultMaxLineChars,
-        fallbackTitle: String? = nil
+        fallbackTitle: String? = nil,
+        titleOverride: String? = nil,
+        stripFirstLineTitle: Bool? = nil
     ) throws -> SermonProcessingResult {
         let clampedLimit = max(45, min(250, maxLineChars))
         let rawLines = try DocumentExtractor.extractLines(from: url)
@@ -92,12 +171,9 @@ nonisolated final class SermonCleanerEngine: Sendable {
 
             if !seenFirstContentLine {
                 seenFirstContentLine = true
-                let isOutlinePoint = RegexCache.firstMatch(line, pattern: "^(?:[IVX]{1,4}|[A-Z]|\\d{1,2})[.)]\\s+", caseInsensitive: false) != nil
-                if sermonTitle.isEmpty && line.count < 65 && !isOutlinePoint {
-                    if RegexCache.firstMatch(line, pattern: ScriptureReferenceKit.refCorePattern) == nil && !line.hasSuffix(":") {
-                        sermonTitle = TypographyAndWrapping.smartTitleCase(line)
-                        continue
-                    }
+                if stripFirstLineTitle != false && sermonTitle.isEmpty && isFirstLineTitleCandidate(line) {
+                    sermonTitle = TypographyAndWrapping.smartTitleCase(line)
+                    continue
                 }
             }
 
@@ -132,13 +208,15 @@ nonisolated final class SermonCleanerEngine: Sendable {
                 continue
             }
 
+            let rawStartsWithBullet = RegexCache.firstMatch(rawLine, pattern: "^\\h*[•·∙‣◦⁃▪▫]\\h*") != nil
             if let activeRef = activeHeaderRef {
                 if isVerseContinuation(
                     line,
                     hasSeenVerse: activeHeaderHasVerse,
                     activeRef: activeRef,
                     prevLineContinues: prevVerseContinues,
-                    hasReachedEndVerse: activeHeaderReachedEndVerse
+                    hasReachedEndVerse: activeHeaderReachedEndVerse,
+                    startsWithBullet: rawStartsWithBullet
                 ) {
                     outputLines.append(contentsOf: TypographyAndWrapping.splitLongVerse(refPrefix: activeRef, body: line, maxTotalLen: clampedLimit))
                     activeHeaderHasVerse = true
@@ -168,7 +246,7 @@ nonisolated final class SermonCleanerEngine: Sendable {
                     continue
                 }
 
-                let leadPattern = "^\\(?(\(ScriptureReferenceKit.booksRegex))\\.?\\s*(\(ScriptureReferenceKit.chapterVersePattern))\\s*\\(?(\(ScriptureReferenceKit.translationsRegex))?\\)?\\)?(?:\\s*(?:says|reads)\\s*,?)?\\s*(?:[:\\-]\\s*)?(.*)$"
+                let leadPattern = "^\\(?(\(ScriptureReferenceKit.booksRegex))\\.?\\s*(\(ScriptureReferenceKit.chapterVersePattern))(?:(?:\\s*-\\s*|\\s+|\\s*(?=\\())\\(?(\(ScriptureReferenceKit.translationsRegex))\\)?)?\\)?(?:\\s*(?:says|reads)\\s*,?)?\\s*(?:[:\\-]\\s*)?(.*)$"
                 if let leadMatch = RegexCache.firstMatch(sub, pattern: leadPattern),
                    !leadMatch[4].isEmpty {
                     let bookRaw = leadMatch[1]
@@ -233,7 +311,9 @@ nonisolated final class SermonCleanerEngine: Sendable {
             }
         }
 
-        if sermonTitle.isEmpty {
+        if let override = titleOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !override.isEmpty {
+            sermonTitle = override
+        } else if sermonTitle.isEmpty {
             sermonTitle = !emailSubjectFallback.isEmpty ? emailSubjectFallback : DocumentExtractor.extractTitleFromFilename(url)
         }
 
@@ -248,6 +328,14 @@ nonisolated final class SermonCleanerEngine: Sendable {
     }
 
     // MARK: - State-Machine Helpers
+
+    private static func isFirstLineTitleCandidate(_ line: String) -> Bool {
+        let isOutlinePoint = RegexCache.firstMatch(line, pattern: "^(?:[IVX]{1,4}|[A-Z]|\\d{1,2})[.)]\\s+", caseInsensitive: false) != nil
+        guard line.count < 65, !isOutlinePoint, !line.hasSuffix(":") else { return false }
+        if RegexCache.firstMatch(line, pattern: ScriptureReferenceKit.refCorePattern) != nil { return false }
+        if RegexCache.firstMatch(line, pattern: ScriptureReferenceKit.standaloneRefPattern) != nil { return false }
+        return true
+    }
 
     private static func isSpeakerByline(_ line: String, speaker: String) -> Bool {
         var cleaned = RegexCache.replace(line, pattern: "^(?:by|speaker|pastor|rev\\.?|reverend|minister|dr\\.?)\\s*:?\\s+", template: "", caseInsensitive: true)
@@ -293,12 +381,13 @@ nonisolated final class SermonCleanerEngine: Sendable {
         let prevNums = prevMatch[2]
         let prevTrans: String? = prevMatch[3].isEmpty ? nil : prevMatch[3]
 
-        let currChap = numsRaw.components(separatedBy: ":")[0].trimmingCharacters(in: .whitespaces)
-        let prevChap = prevNums.components(separatedBy: ":")[0].trimmingCharacters(in: .whitespaces)
+        let chapSeparators = CharacterSet(charactersIn: ":;")
+        let currChap = numsRaw.components(separatedBy: chapSeparators)[0].trimmingCharacters(in: .whitespaces)
+        let prevChap = prevNums.components(separatedBy: chapSeparators)[0].trimmingCharacters(in: .whitespaces)
 
         if ScriptureReferenceKit.getCanonicalBook(bookRaw) == ScriptureReferenceKit.getCanonicalBook(prevBook)
             && currChap == prevChap
-            && prevNums.contains(":") {
+            && (prevNums.contains(":") || prevNums.contains(";")) {
             let popped = outputLines.removeLast()
             if scriptureList.last == popped { scriptureList.removeLast() }
             let cleanPrev = prevNums.replacingOccurrences(of: " ", with: "")
@@ -314,8 +403,12 @@ nonisolated final class SermonCleanerEngine: Sendable {
         hasSeenVerse: Bool,
         activeRef: String? = nil,
         prevLineContinues: Bool = false,
-        hasReachedEndVerse: Bool = false
+        hasReachedEndVerse: Bool = false,
+        startsWithBullet: Bool = false
     ) -> Bool {
+        if hasSeenVerse && startsWithBullet {
+            return false
+        }
         if RegexCache.firstMatch(line, pattern: "^\\(?(\(ScriptureReferenceKit.booksRegex))\\.?\\s*\(ScriptureReferenceKit.chapterVersePattern)") != nil {
             return false
         }

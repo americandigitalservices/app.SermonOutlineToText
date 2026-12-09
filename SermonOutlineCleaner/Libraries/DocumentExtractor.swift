@@ -358,6 +358,7 @@ nonisolated enum DocumentExtractor {
                 stem = last
             }
         }
+        stem = RegexCache.replace(stem, pattern: "\\s*\\.\\s*-\\s*", template: " - ")
         stem = stem.replacingOccurrences(of: "_", with: " ")
         stem = RegexCache.replace(stem, pattern: "\\s{2,}", template: " ")
         let cleaned = stem.trimmingCharacters(in: CharacterSet(charactersIn: " ._"))

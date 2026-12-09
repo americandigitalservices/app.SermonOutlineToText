@@ -13,14 +13,19 @@ struct PendingOutlineLoad: Identifiable, Sendable {
     let id = UUID()
     let targetURL: URL
     let suggestedSpeaker: String
+    let suggestedTitle: String
+    let titleSource: SermonTitleSource
     let fallbackTitle: String?
 }
 
 @Observable
 final class SermonWorkspaceViewModel {
     var speakerName: String = ""
+    var sermonTitle: String = ""
     var currentFileURL: URL?
     var currentFallbackTitle: String?
+    var currentTitleOverride: String?
+    var currentStripFirstLineTitle: Bool?
     var lastSavedSermonTextURL: URL?
 
     var pendingLoad: PendingOutlineLoad?
@@ -85,13 +90,17 @@ final class SermonWorkspaceViewModel {
         url: URL,
         speaker: String,
         maxLineChars: Int,
-        fallbackTitle: String?
+        fallbackTitle: String?,
+        titleOverride: String? = nil,
+        stripFirstLineTitle: Bool? = nil
     ) async throws -> SermonProcessingResult {
         try SermonCleanerEngine.processSermonFile(
             url: url,
             speaker: speaker,
             maxLineChars: maxLineChars,
-            fallbackTitle: fallbackTitle
+            fallbackTitle: fallbackTitle,
+            titleOverride: titleOverride,
+            stripFirstLineTitle: stripFirstLineTitle
         )
     }
 

@@ -38,7 +38,10 @@ struct SermonOutlineCleanerTests {
         #expect(SermonCleanerEngine.formatRefPrefix("1 john", "5:4-5", "KJV 1900") == "1 John 5:4-5 (KJV)")
         #expect(SermonCleanerEngine.formatRefPrefix("ii tim", "1:7", "nkjv") == "2 Timothy 1:7 (NKJV)")
         #expect(SermonCleanerEngine.formatRefPrefix("psalm", "23:1", nil) == "Psalm 23:1")
+        #expect(SermonCleanerEngine.formatRefPrefix("Mark", "2;1-5", "New King James Version") == "Mark 2:1-5 (NKJV)")
+        #expect(SermonCleanerEngine.formatRefPrefix("Hebrews", "12:1-2", "Living Bible") == "Hebrews 12:1-2 (TLB)")
         #expect(SermonCleanerEngine.standardizeRefsInText("Read rom 8:28 (esv) today") == "Read Romans 8:28 (ESV) today")
+        #expect(SermonCleanerEngine.standardizeRefsInText("Read Mark 2;1-5 NKJV and Psalm 13; 14:1") == "Read Mark 2:1-5 (NKJV) and Psalm 13; 14:1")
     }
 
     @Test("Author name normalization flips Last, First and ignores placeholders or emails")
@@ -87,7 +90,7 @@ struct SermonOutlineCleanerTests {
         #expect(vm.sermonTextFilename(title: "") == "Sermon-Untitled.txt")
     }
 
-    @Test("TestFiles directory contains all 13 sample files and processes each without errors", arguments: allTestFileURLs())
+    @Test("TestFiles directory contains all 15 sample files and processes each without errors", arguments: allTestFileURLs())
     func processEveryFileInTestFilesDirectory(fileURL: URL) throws {
         #expect(FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)))
 
@@ -254,5 +257,101 @@ struct SermonOutlineCleanerTests {
         // 6. Bible Quiz PPTX: email address in <dc:creator> metadata is ignored
         let quizURL = dir.appending(path: "Bible Quiz  Fri. 19Dec2025.pptx")
         #expect(SermonCleanerEngine.extractDocumentAuthor(from: quizURL) == nil)
+    }
+
+    @Test("Roof Ripping Faith DOCX and EML parse semicolon ref, hyphenated translations, Living Bible, bullets, and title")
+    func roofRippingFaithParsing() throws {
+        let dir = Self.testFilesDirectory
+        let docxURL = dir.appending(path: "Roof Ripping Faith.-Removing Obstacles to your faith.12.8.26.CHFC. Albany.docx")
+
+        let detected = SermonCleanerEngine.detectSuggestedTitle(from: docxURL)
+        #expect(detected.title == "Roof Ripping Faith - Removing Obstacles To Your Faith")
+        #expect(detected.source == .filename)
+        #expect(!detected.isFromDocumentBody)
+
+        let docxResult = try SermonCleanerEngine.processSermonFile(url: docxURL, speaker: "Robert Fyan")
+        #expect(docxResult.title == "Roof Ripping Faith - Removing Obstacles To Your Faith")
+        #expect(docxResult.scriptures.first == "Mark 2:1-5 (NKJV)")
+        #expect(docxResult.lines.contains(where: { $0.hasPrefix("Mark 2:1-5 (NKJV) - ") }))
+        #expect(!docxResult.lines.contains(where: { $0.hasPrefix("2 And again He entered Capernaum") }))
+        #expect(docxResult.lines.contains(where: { $0.hasPrefix("James 2:23 (NKJV) - ") }))
+        #expect(docxResult.lines.contains(where: { $0.hasPrefix("Hebrews 12:2 (AMPC) - ") }))
+        #expect(docxResult.lines.contains(where: { $0.hasPrefix("Hebrews 12:1-2 (TLB) - ") }))
+        #expect(!docxResult.lines.contains("Hebrews 12:1-2 - Living Bible"))
+        #expect(!docxResult.lines.contains(where: { $0.contains("When Jesus is in the house stuff happens") && $0.hasPrefix("Hebrews 12:1-2 (TLB) - ") }))
+        #expect(docxResult.lines.contains("When Jesus is in the house stuff happens"))
+        #expect(docxResult.lines.contains("Faith involves action"))
+        #expect(docxResult.lines.contains(where: { $0.hasPrefix("Faith is now:") }))
+        #expect(!docxResult.lines.contains(where: { $0.contains("[1, 2]") }))
+        #expect(docxResult.lines.allSatisfy { $0.count <= 105 })
+
+        let emlURL = dir.appending(path: "[CHFC Media] Roof Ripping Faith.eml")
+        let inspection = SermonCleanerEngine.inspectEmlFile(emlURL)
+        #expect(inspection.sender == "Robert Fyan")
+        #expect(inspection.subject == "Roof Ripping Faith")
+        #expect(inspection.attachments.count == 1)
+
+        let att = try #require(inspection.attachments.first)
+        let tempURL = FileManager.default.temporaryDirectory.appending(path: "Test-\(UUID().uuidString)-\(att.filename)")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+        try att.data.write(to: tempURL, options: .atomic)
+
+        let emlDetected = SermonCleanerEngine.detectSuggestedTitle(from: tempURL, fallbackTitle: inspection.subject)
+        #expect(emlDetected.title == "Roof Ripping Faith")
+        #expect(emlDetected.source == .emailSubject)
+
+        let emlResult = try SermonCleanerEngine.processSermonFile(
+            url: tempURL,
+            speaker: inspection.sender ?? SermonCleanerEngine.defaultSpeaker,
+            fallbackTitle: inspection.subject
+        )
+        #expect(emlResult.title == "Roof Ripping Faith")
+    }
+
+    @Test("Title override and stripFirstLineTitle preserve or strip first-line candidates cleanly")
+    func titleOverrideAndStripFirstLineBehavior() throws {
+        let dir = Self.testFilesDirectory
+
+        let roofURL = dir.appending(path: "Roof Ripping Faith.-Removing Obstacles to your faith.12.8.26.CHFC. Albany.docx")
+        let roofOverridden = try SermonCleanerEngine.processSermonFile(
+            url: roofURL,
+            speaker: "Robert Fyan",
+            titleOverride: "Roof Ripping Faith",
+            stripFirstLineTitle: false
+        )
+        #expect(roofOverridden.title == "Roof Ripping Faith")
+        #expect(roofOverridden.scriptures.first == "Mark 2:1-5 (NKJV)")
+
+        let sarahURL = dir.appending(path: "Sarah Masih - Sermon slide notes Sep 25 2026 - THE WALK OF THE SPIRIT.docx")
+        let sarahOverridden = try SermonCleanerEngine.processSermonFile(
+            url: sarahURL,
+            speaker: "Sarah Masih",
+            titleOverride: "Walking in the Spirit",
+            stripFirstLineTitle: true
+        )
+        #expect(sarahOverridden.title == "Walking in the Spirit")
+        #expect(sarahOverridden.lines.first == "Who Has The Blueprint?")
+        #expect(sarahOverridden.lines.first != "THE WALK OF THE SPIRIT")
+        #expect(sarahOverridden.lines.first != "The Walk Of The Spirit")
+
+        let tempTxtURL = FileManager.default.temporaryDirectory.appending(path: "TitleOverride-\(UUID().uuidString).txt")
+        defer { try? FileManager.default.removeItem(at: tempTxtURL) }
+        try "Jesus is looking at your faith\nMark 2:5 - When Jesus saw their faith\n".write(
+            to: tempTxtURL,
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let detected = SermonCleanerEngine.detectSuggestedTitle(from: tempTxtURL)
+        #expect(detected.source == .firstDocumentLine)
+
+        let keptFirstLine = try SermonCleanerEngine.processSermonFile(
+            url: tempTxtURL,
+            speaker: "Robert Fyan",
+            titleOverride: "Custom Title",
+            stripFirstLineTitle: false
+        )
+        #expect(keptFirstLine.title == "Custom Title")
+        #expect(keptFirstLine.lines.first == "Jesus is looking at your faith")
     }
 }

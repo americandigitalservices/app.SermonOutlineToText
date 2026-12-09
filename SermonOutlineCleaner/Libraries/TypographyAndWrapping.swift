@@ -96,8 +96,12 @@ nonisolated enum TypographyAndWrapping {
         text = text.replacingOccurrences(of: "*", with: "")
         // 5. CotEditor rule: Strip leading bullets (including middle dot · \u{00B7}), hyphens, dashes, arrows, and list markers
         text = RegexCache.replace(text, pattern: leadingBulletPattern, template: "")
+        // 5b. Strip stray single leading period left after bullet/list cleanup (preserving ellipses like ...word...)
+        text = RegexCache.replace(text, pattern: "^\\.(?!\\.)\\h+", template: "")
         // 6. Strip BibleGateway footnote markers like [a], [b], or [a ] (even when attached to words like way[b] or split across lines)
         text = RegexCache.replace(text, pattern: "\\[\\s*[a-zA-Z]\\s*\\]", template: "")
+        // 6b. Strip numeric web/AI citation brackets like [1] or [1, 2]
+        text = RegexCache.replace(text, pattern: "\\[\\s*\\d+(?:\\s*,\\s*\\d+)*\\s*\\]", template: "")
         // 7. Normalize number ranges with em/en dashes (e.g., 1—3 -> 1-3)
         text = RegexCache.replace(text, pattern: "(?<=\\d)\\s*[—–]\\s*(?=\\d)", template: "-")
         // 8. Normalize remaining em/en dashes to spaced hyphens ( - )
@@ -127,8 +131,8 @@ nonisolated enum TypographyAndWrapping {
             line = line.replacingOccurrences(of: "\u{00A0}", with: " ")
             // 4. Leading bullets/hyphens/markers (^\h*[\•\·\-\_\–\—\*\>\»\▪\~\+]+\h*)
             line = RegexCache.replace(line, pattern: leadingBulletPattern, template: "")
-            // 5. Trailing colons or semicolons ((:|;)\h*$)
-            line = RegexCache.replace(line, pattern: "[:;]\\h*$", template: "")
+            // 5. Trailing colons, semicolons, or spaced hyphens/dashes
+            line = RegexCache.replace(line, pattern: "(?:[:;]|\\h+[-–—])\\h*$", template: "")
             // 6. Collapse multiple horizontal spaces (\h\h+ -> " ")
             line = RegexCache.replace(line, pattern: "\\h{2,}", template: " ")
             // 7. Trim leading and trailing horizontal whitespace (^\h+|\h+$)
@@ -161,7 +165,7 @@ nonisolated enum TypographyAndWrapping {
 
     static func formatTopicLine(_ input: String) -> String {
         var text = RegexCache.replace(input, pattern: leadingBulletPattern, template: "")
-        text = RegexCache.replace(text, pattern: "[:;]\\h*$", template: "").trimmingCharacters(in: .whitespaces)
+        text = RegexCache.replace(text, pattern: "(?:[:;]|\\h+[-–—])\\h*$", template: "").trimmingCharacters(in: .whitespaces)
 
         if text == text.uppercased() && text.count > 3 {
             text = smartTitleCase(text)
