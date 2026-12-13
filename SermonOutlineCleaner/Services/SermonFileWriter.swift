@@ -61,20 +61,32 @@ nonisolated enum SermonFileWriter {
             try? FileManager.default.removeItem(at: previousURL)
         }
 
-        try cleanSpeaker
-            .write(to: outDir.appending(path: "MainSpeaker.txt"), atomically: true, encoding: .utf8)
+        try writeInPlace(cleanSpeaker, to: outDir.appending(path: "MainSpeaker.txt"))
 
-        try cleanTitle
-            .write(to: outDir.appending(path: "SermonTitle.txt"), atomically: true, encoding: .utf8)
+        try writeInPlace(cleanTitle, to: outDir.appending(path: "SermonTitle.txt"))
 
         let trimmedText = textBody.trimmingCharacters(in: .whitespacesAndNewlines)
-        try (trimmedText.isEmpty ? "" : trimmedText + "\n")
-            .write(to: newSermonTextURL, atomically: true, encoding: .utf8)
+        try writeInPlace(trimmedText.isEmpty ? "" : trimmedText + "\n", to: newSermonTextURL)
 
         let trimmedScrip = scripturesBody.trimmingCharacters(in: .whitespacesAndNewlines)
-        try (trimmedScrip.isEmpty ? "" : trimmedScrip + "\n")
-            .write(to: outDir.appending(path: "SermonScriptures.txt"), atomically: true, encoding: .utf8)
+        try writeInPlace(trimmedScrip.isEmpty ? "" : trimmedScrip + "\n", to: outDir.appending(path: "SermonScriptures.txt"))
 
         return (filename: targetFilename, fileURL: newSermonTextURL)
+    }
+
+    /// Overwrites existing files in place via `FileHandle` so macOS preserves the file's inode
+    /// (preventing ProPresenter Linked Text and Desktop file watchers from seeing a delete/recreate).
+    private static func writeInPlace(_ content: String, to url: URL) throws {
+        let data = Data(content.utf8)
+        if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: 0)
+            try handle.write(contentsOf: data)
+            try handle.truncate(atOffset: UInt64(data.count))
+            try handle.synchronize()
+        } else {
+            try data.write(to: url, options: [])
+        }
     }
 }

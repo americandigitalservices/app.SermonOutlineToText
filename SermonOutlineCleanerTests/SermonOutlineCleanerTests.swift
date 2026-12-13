@@ -354,4 +354,78 @@ struct SermonOutlineCleanerTests {
         #expect(keptFirstLine.title == "Custom Title")
         #expect(keptFirstLine.lines.first == "Jesus is looking at your faith")
     }
+
+    @Test("SermonFileWriter updates output files in place without changing inodes")
+    func sermonFileWriterPreservesInodes() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appending(path: "SermonFileWriterInodeTests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let dirPath = tempDir.path(percentEncoded: false)
+        let speakerURL = tempDir.appending(path: "MainSpeaker.txt")
+        let titleURL = tempDir.appending(path: "SermonTitle.txt")
+        let scripturesURL = tempDir.appending(path: "SermonScriptures.txt")
+
+        func inode(for url: URL) throws -> UInt64 {
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))
+            let number = try #require(attrs[.systemFileNumber] as? NSNumber)
+            return number.uint64Value
+        }
+
+        // 1. Initial write with longer content
+        let first = try SermonFileWriter.writeOutputFiles(
+            to: dirPath,
+            speaker: "Pastor Robert E. Fyan",
+            title: "Roof Ripping Faith",
+            textBody: "Line one of a much longer sermon outline.\nLine two of the sermon outline.",
+            scripturesBody: "Mark 2:1-5 (NKJV)\nHebrews 11:1-3 (AMP)\nMicah 2:13 (NKJV)",
+            previousSermonTextURL: nil
+        )
+
+        let speakerInode = try inode(for: speakerURL)
+        let titleInode = try inode(for: titleURL)
+        let scripturesInode = try inode(for: scripturesURL)
+        let sermonTextInode = try inode(for: first.fileURL)
+
+        // 2. Overwrite with shorter content and same title: all 4 inodes must stay identical and truncate cleanly
+        let second = try SermonFileWriter.writeOutputFiles(
+            to: dirPath,
+            speaker: "Ernest Fink",
+            title: "Roof Ripping Faith",
+            textBody: "Short line.",
+            scripturesBody: "John 3:16",
+            previousSermonTextURL: first.fileURL
+        )
+
+        #expect(second.fileURL == first.fileURL)
+        #expect(try inode(for: speakerURL) == speakerInode)
+        #expect(try inode(for: titleURL) == titleInode)
+        #expect(try inode(for: scripturesURL) == scripturesInode)
+        #expect(try inode(for: second.fileURL) == sermonTextInode)
+
+        #expect(try String(contentsOf: speakerURL, encoding: .utf8) == "Ernest Fink")
+        #expect(try String(contentsOf: titleURL, encoding: .utf8) == "Roof Ripping Faith")
+        #expect(try String(contentsOf: second.fileURL, encoding: .utf8) == "Short line.\n")
+        #expect(try String(contentsOf: scripturesURL, encoding: .utf8) == "John 3:16\n")
+
+        // 3. Write with a new title: MainSpeaker, SermonTitle, and SermonScriptures still keep original inodes
+        let third = try SermonFileWriter.writeOutputFiles(
+            to: dirPath,
+            speaker: "Dan",
+            title: "New Title",
+            textBody: "Another sermon.",
+            scripturesBody: "Psalm 23:1",
+            previousSermonTextURL: second.fileURL
+        )
+
+        #expect(third.fileURL != second.fileURL)
+        #expect(!FileManager.default.fileExists(atPath: second.fileURL.path(percentEncoded: false)))
+        #expect(try inode(for: speakerURL) == speakerInode)
+        #expect(try inode(for: titleURL) == titleInode)
+        #expect(try inode(for: scripturesURL) == scripturesInode)
+        #expect(try String(contentsOf: speakerURL, encoding: .utf8) == "Dan")
+        #expect(try String(contentsOf: titleURL, encoding: .utf8) == "New Title")
+        #expect(try String(contentsOf: scripturesURL, encoding: .utf8) == "Psalm 23:1\n")
+    }
 }
